@@ -101,25 +101,44 @@ SERVER_INSTRUCTIONS = (
 # head, so this notice is the one part guaranteed to be read — spend it telling
 # the assistant how to recover the part it cannot see, and where the rules that
 # are NOT in this response live.
-GUIDANCE_NOTICE = (
-    "> IMPORTANT — this message contains the TOP article of each guidance "
-    "branch, each followed by that branch's articles for the access kind this "
-    "call came by (what is reachable there, and how to work there). "
-    "Each article is whole between its `=== BEGIN ... ===` and "
-    "`=== END ... ===` lines. The top articles carry the base material and "
-    "the complete maps of their branches; each top's table of access kinds "
-    "names the other kinds' articles, read by name when needed. It is not every "
-    "rule that applies. An area's rules are a "
-    "separate article, read whole with `lsfusion_get_guidance(rules='<area>')` "
-    "using a name from the map below; the map states when each one becomes "
-    "mandatory. A summary line in the map is an index entry, not the rule — do "
-    "not infer what an article says from it, and do not treat an area you did "
-    "not read as an area without rules. If your client truncated this message, "
-    "or saved it to a file and showed you only a preview, read that file IN "
-    "FULL before writing or reviewing any lsFusion code. Apply each rule at "
-    "its stated strength: MUST / MUST NOT are binding, SHOULD / SHOULD NOT are "
-    "recommendations."
-)
+#
+# The whole answer is read whatever the task: an agent working in a running
+# application writes no code, and a full read tied to code let a page's agent
+# read one article of six. Where its tool's output is cut it reads in parts, so
+# the order is given too: the access kind's own articles, the most specific
+# first, then the tops - what is reached through the tools in hand, before the
+# base material. `via_articles` is the kind's chain, ancestor first.
+def guidance_notice(via_articles: tuple[str, ...]) -> str:
+    kind_first = ""
+    if via_articles:
+        most_specific, *ancestors = reversed(via_articles)
+        kind_first = (f": both `{most_specific}` articles first"
+                      + "".join(f", then both `{name}` articles" for name in ancestors)
+                      + ", then the two top articles")
+    return (
+        "> IMPORTANT — this message contains the TOP article of each guidance "
+        "branch, each followed by that branch's articles for the access kind this "
+        "call came by (what is reachable there, and how to work there). "
+        "Each article is whole between its `=== BEGIN ... ===` and "
+        "`=== END ... ===` lines. Before proceeding with any task, code or work "
+        "in a running application, read every article of this message in full"
+        + kind_first + ". Where your client cuts a tool's output or shows only a "
+        "preview, read each article in parts, through its `END` line; where it "
+        "kept no copy of this message, read an article you miss by the name in "
+        "its `BEGIN` line, one per call: `lsfusion_get_guidance(brief='<name>')` "
+        "or `lsfusion_get_guidance(rules='<name>')`, `top` for a top article. "
+        "The top articles carry the base material and "
+        "the complete maps of their branches; each top's table of access kinds "
+        "names the other kinds' articles, read by name when needed. It is not every "
+        "rule that applies. An area's rules are a "
+        "separate article, read whole with `lsfusion_get_guidance(rules='<area>')` "
+        "using a name from the map below; the map states when each one becomes "
+        "mandatory. A summary line in the map is an index entry, not the rule — do "
+        "not infer what an article says from it, and do not treat an area you did "
+        "not read as an area without rules. Apply each rule at "
+        "its stated strength: MUST / MUST NOT are binding, SHOULD / SHOULD NOT are "
+        "recommendations."
+    )
 
 
 def _fetch(url: str, timeout: float) -> str:
@@ -186,7 +205,7 @@ def stamped_guidance(urls: list[str] | None = None, timeout: float | None = None
     body = "\n\n".join(body for _, _, body in articles)
     _log_guidance("top", None, "ok", start, chars=len(body), rev=guidance_version(body),
                   via_articles=via_articles)
-    return f"{_version_marker(body)}\n{GUIDANCE_NOTICE}\n\n" + "\n\n".join(blocks)
+    return f"{_version_marker(body)}\n{guidance_notice(via_articles)}\n\n" + "\n\n".join(blocks)
 
 
 def _branch_of(url: str) -> str:

@@ -91,7 +91,7 @@ def test_stamped_guidance_heads_body_with_marker_and_notice(monkeypatch):
 
     body = "BODY"
     marker = f"<!-- lsfusion-guidance version: {g.guidance_version(body)} -->"
-    assert out.startswith(f"{marker}\n{g.GUIDANCE_NOTICE}\n\n")
+    assert out.startswith(f"{marker}\n{g.guidance_notice(())}\n\n")
     # Version stamps the BODY alone, so it matches an independent hash of the docs.
     assert g.guidance_version(body) in out
 
@@ -148,7 +148,7 @@ def test_start_answer_assembly_matrix(monkeypatch, caller_context, via, client, 
     bodies = [f"body of {url}" for url in urls]
     body = "\n\n".join(bodies)
     blocks = [g.fenced(*label.split("/"), text) for label, text in zip(labels, bodies)]
-    assert out == f"<!-- lsfusion-guidance version: {g.guidance_version(body)} -->\n{g.GUIDANCE_NOTICE}\n\n" + "\n\n".join(blocks)
+    assert out == f"<!-- lsfusion-guidance version: {g.guidance_version(body)} -->\n{g.guidance_notice(tuple(names))}\n\n" + "\n\n".join(blocks)
     (event,) = calls
     assert event["ok"] is True
     assert event["fields"]["via"] == kind
@@ -247,15 +247,37 @@ def test_notice_does_not_claim_completeness_or_flatten_rule_strength():
     #   2. "the rules it omits are mandatory" / "strictly follow every rule" —
     #      the guidance contains both MUST and SHOULD, and levelling them
     #      silently promotes every SHOULD to a binding requirement.
-    lowered = g.GUIDANCE_NOTICE.lower()
+    notice = g.guidance_notice(("via_app", "via_webapp"))
+    lowered = notice.lower()
     assert "complete lsfusion brief and rules" not in lowered
     assert "strictly follow" not in lowered
     #   3. pointing at `retrieve_docs(type='rules')` — that branch left the
     #      search corpus; an area's rules are read whole, by name.
     assert "retrieve_docs" not in lowered
-    assert "lsfusion_get_guidance(rules='<area>')" in g.GUIDANCE_NOTICE
+    assert "lsfusion_get_guidance(rules='<area>')" in notice
     assert "should" in lowered and "must" in lowered
     assert "access kind" in lowered and "table of access kinds" in lowered
+
+
+def test_notice_has_every_article_read_whatever_the_task_the_kinds_first():
+    # A page's agent (via=webapp) asked to create an invoice read one article of
+    # six: the full read was tied to "writing or reviewing any lsFusion code",
+    # and its tool cut the output, so it printed the head - the tops - and one
+    # article it picked. The answer is read whole whatever the task, in parts
+    # where the output is cut, the access kind's own articles first.
+    webapp = g.guidance_notice(("via_app", "via_webapp"))
+    assert "before writing or reviewing" not in webapp
+    assert ("Before proceeding with any task, code or work in a running application, read every article of "
+            "this message in full: both `via_webapp` articles first, then both `via_app` articles, then the "
+            "two top articles.") in webapp
+    assert "read each article in parts, through its `END` line" in webapp
+    assert ("`lsfusion_get_guidance(brief='<name>')` or `lsfusion_get_guidance(rules='<name>')`, "
+            "`top` for a top article") in webapp
+    assert (": both `via_idedev` articles first, then both `via_dev` articles, then the two top articles."
+            in g.guidance_notice(("via_dev", "via_idedev")))
+    assert ": both `via_dev` articles first, then the two top articles." in g.guidance_notice(("via_dev",))
+    # explicit URLs carry no kind's articles, so no order of them either
+    assert "read every article of this message in full. Where" in g.guidance_notice(())
 
 
 def test_server_instructions_do_not_flatten_rule_strength():
