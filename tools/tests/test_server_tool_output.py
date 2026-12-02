@@ -110,3 +110,14 @@ def test_the_batch_cap_is_in_the_schema_from_the_same_constant(mcp_server):
     array_branch = next(b for b in q["anyOf"] if b.get("type") == "array")
     assert array_branch["maxItems"] == BATCH_MAX_QUERIES
     assert f"at most {BATCH_MAX_QUERIES}" in q["description"]
+
+
+def test_the_tools_that_only_read_are_marked_so(mcp_server):
+    # MCP's readOnlyHint; the application's /mcp gives the same hint on its
+    # proxies of them.
+    for name in ("lsfusion_get_guidance", "lsfusion_retrieve_docs"):
+        annotations = _tool(mcp_server, name).annotations
+        assert annotations is not None and annotations.readOnlyHint is True, name
+    # a report is sent out, so it is no read
+    feedback = _tool(mcp_server, "lsfusion_report_feedback").annotations
+    assert feedback is None or not feedback.readOnlyHint

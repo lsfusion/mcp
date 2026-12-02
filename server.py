@@ -7,6 +7,7 @@ from pydantic import Field
 
 # FastMCP implements both stdio and Streamable HTTP transports
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 from tools.guidance import SERVER_INSTRUCTIONS
 
@@ -27,10 +28,16 @@ mcp = FastMCP(
 )
 
 
+# MCP's hint that a tool only reads - a hint: what a client asks the user before
+# is the client's to decide.
+# The application's /mcp, which proxies these tools, gives the same hint
+# (platform MCPDispatcher), and its page passes it on to a browser's agent.
+READ_ONLY = ToolAnnotations(readOnlyHint=True)
+
 # Import tools; keep this file minimal so you can add more tools later
 from tools.rag_retrieve import retrieve_docs_tool, RetrieveDocsOutput
 from settings import BATCH_MAX_QUERIES
-@mcp.tool(structured_output=True)
+@mcp.tool(structured_output=True, annotations=READ_ONLY)
 def lsfusion_retrieve_docs(
     query: Annotated[
         # The list branch carries the cap in the schema itself (maxItems), from
@@ -65,7 +72,7 @@ from tools.guidance import stamped_guidance, read_article, _log_guidance
 # stranding the guidance entirely. And a client that receives `structuredContent`
 # may prefer it and DISCARD the text blocks, re-serializing with JSON.stringify;
 # a Markdown article delivered that way reaches the model as one escaped line.
-@mcp.tool(structured_output=False)
+@mcp.tool(structured_output=False, annotations=READ_ONLY)
 def lsfusion_get_guidance(
     rules: Annotated[
         str | None,
