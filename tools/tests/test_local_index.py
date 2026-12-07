@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -640,3 +641,40 @@ def test_an_article_too_big_to_start_is_a_dead_end_not_a_retry(snapshot, monkeyp
     assert out.status.startswith("ARTICLE_NONE:")
     assert "larger than one whole response" in out.status
     assert "To continue" not in out.status
+
+
+def test_a_call_during_a_reload_reads_one_snapshot_whole(monkeypatch):
+    # The docs tools run in worker threads, so a call can arrive while another
+    # reloads a replaced snapshot. It must read an article whole, from one
+    # snapshot: not the new snapshot with its article lookup half rebuilt.
+    n = 200
+
+    class SlowRows(list):  # stretches the rebuild to ~0.2 s, so the call lands in it
+        def __iter__(self):
+            for x in super().__iter__():
+                time.sleep(0.001)
+                yield x
+
+    class Snap:
+        def __init__(self, slugs):
+            self.source_types, self.slugs, self.manifest = ["language"] * n, slugs, {}
+
+        def __len__(self):
+            return n
+
+    stamp = [(1.0, 1)]
+    snaps = iter([Snap(["Art"] * n), Snap(SlowRows(["Art"] * n))])
+    monkeypatch.setattr(li, "SNAPSHOT_PATH", "corpus.npz")
+    monkeypatch.setattr(li, "_stamp_of", lambda path: stamp[0])
+    monkeypatch.setattr(li, "load", lambda *a, **k: next(snaps))
+    li.reset_for_tests()
+    try:
+        assert len(li.article_rows("Art")) == n
+        stamp[0] = (2.0, 1)  # the snapshot job replaced the file
+        reload = threading.Thread(target=li.get)
+        reload.start()
+        time.sleep(0.05)
+        assert len(li.article_rows("Art")) == n and li.known_article("Art")
+        reload.join()
+    finally:
+        li.reset_for_tests()

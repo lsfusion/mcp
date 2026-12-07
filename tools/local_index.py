@@ -19,6 +19,7 @@ import logging
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -32,12 +33,23 @@ from settings import (
 
 log = logging.getLogger("local_index")
 
+
+class _Index(NamedTuple):
+    """A snapshot and the lookups built from it, replaced as one object.
+
+    The docs tools run in worker threads, so a call can arrive while another
+    reloads a replaced snapshot. Each reader takes this object once, so it reads
+    one snapshot with its own lookups, never a new snapshot whose lookups are
+    still being rebuilt (an article cut short, a branch with nothing in it)."""
+    snap: Snapshot
+    by_branch: dict[str, np.ndarray]  # sourceType -> row indices into the snapshot
+    by_slug: dict[str, list[int]]     # article slug -> its rows, in document order
+
+
 _lock = threading.Lock()
-_snapshot: Snapshot | None = None
+_index: _Index | None = None
 _tried = False
 _stamp: tuple[float, int] | None = None  # (mtime, size) of the file we loaded
-_by_branch: dict[str, np.ndarray] = {}  # sourceType -> row indices into the snapshot
-_by_slug: dict[str, list[int]] = {}     # article slug -> its rows, in document order
 
 
 def _stamp_of(path: Path) -> tuple[float, int] | None:
@@ -50,7 +62,13 @@ def _stamp_of(path: Path) -> tuple[float, int] | None:
 
 def get() -> Snapshot | None:
     """The loaded snapshot, or None if there isn't a usable one. Safe to call
-    from several threads.
+    from several threads."""
+    index = _current()
+    return None if index is None else index.snap
+
+
+def _current() -> _Index | None:
+    """The loaded snapshot with its lookups, or None if there isn't a usable one.
 
     A new snapshot is picked up WITHOUT a restart: the snapshot job publishes one
     on every docs change (2-3 days a week), and restarting the server for each
@@ -58,47 +76,49 @@ def get() -> Snapshot | None:
     syscall — and reloads when it has been replaced. A reload that fails keeps
     the snapshot already in memory: a corpus one generation old beats none.
     """
-    global _snapshot, _tried, _stamp
+    global _index, _tried, _stamp
     path = Path(SNAPSHOT_PATH)
     stamp = _stamp_of(path) if SNAPSHOT_PATH else None
-    if (_snapshot is not None or _tried) and stamp == _stamp:
-        return _snapshot
+    if (_index is not None or _tried) and stamp == _stamp:
+        return _index
     with _lock:
         stamp = _stamp_of(path) if SNAPSHOT_PATH else None
-        if (_snapshot is not None or _tried) and stamp == _stamp:
-            return _snapshot
+        if (_index is not None or _tried) and stamp == _stamp:
+            return _index
         _tried = True
         if stamp is None:
-            if _snapshot is None:
+            if _index is None:
                 log.info("no snapshot at %s — retrieval is unavailable",
                          SNAPSHOT_PATH)
             else:
                 log.warning("snapshot %s has disappeared — keeping the one already "
                             "loaded", SNAPSHOT_PATH)
-            return _snapshot
+            return _index
         try:
             snap = load(path, expect_model=EMBEDDING_MODEL,
                         expect_dimensions=EMBEDDING_DIMENSIONS)
         except Exception as e:  # noqa: BLE001 — a bad artifact must not take the server down
             log.error("snapshot %s refused (%s) — %s", path, e,
-                      "keeping the one already loaded" if _snapshot is not None
+                      "keeping the one already loaded" if _index is not None
                       else "retrieval is unavailable")
             # Remember the stamp anyway, or every single call re-reads 23 MB
             # just to fail again on the same bad file.
             _stamp = stamp
-            return _snapshot
-        _snapshot = snap
-        _stamp = stamp
-        _by_branch.clear()
+            return _index
+        by_branch: dict[str, np.ndarray] = {}
         for t in sorted(set(snap.source_types)):
-            _by_branch[t] = np.array(
+            by_branch[t] = np.array(
                 [i for i, s in enumerate(snap.source_types) if s == t], dtype=np.int64)
         # Article -> its own chunks. The builder writes an article's chunks
         # contiguously and in document order, so appending in row order keeps
         # them in the order the article reads.
-        _by_slug.clear()
+        by_slug: dict[str, list[int]] = {}
         for i, sl in enumerate(snap.slugs):
-            _by_slug.setdefault(sl, []).append(i)
+            by_slug.setdefault(sl, []).append(i)
+        # Built aside and published whole, the index before the stamp: a reader
+        # that sees the new stamp on its unlocked path finds the new index ready.
+        _index = _Index(snap, by_branch, by_slug)
+        _stamp = stamp
         log.info("snapshot loaded: %d chunks, %s, revision %s, built %s, per branch %s",
                  len(snap), snap.manifest.get("embedding_model"),
                  snap.manifest.get("corpus_revision"), snap.manifest.get("built_at"),
@@ -112,7 +132,7 @@ def get() -> Snapshot | None:
         elif age is None:
             log.warning("snapshot carries no build time — it was built by an older "
                         "builder, and its age cannot be checked")
-        return _snapshot
+        return _index
 
 
 def _age_days(snap: Snapshot) -> float | None:
@@ -131,11 +151,9 @@ def _age_days(snap: Snapshot) -> float | None:
 
 def reset_for_tests() -> None:
     """Drop the cached snapshot. Tests only — production loads once and keeps it."""
-    global _snapshot, _tried, _stamp
+    global _index, _tried, _stamp
     with _lock:
-        _snapshot, _tried, _stamp = None, False, None
-        _by_branch.clear()
-        _by_slug.clear()
+        _index, _tried, _stamp = None, False, None
 
 
 def search(query_vector: np.ndarray, source_type: str, max_chars: int,
@@ -158,10 +176,11 @@ def search(query_vector: np.ndarray, source_type: str, max_chars: int,
     finished list would silently return less than was asked for, which is
     exactly what `exclude_ids` exists to avoid when the caller pages deeper.
     """
-    snap = get()
-    if snap is None or max_chars <= 0:
+    index = _current()
+    if index is None or max_chars <= 0:
         return []
-    rows = _by_branch.get(source_type)
+    snap = index.snap
+    rows = index.by_branch.get(source_type)
     if rows is None or len(rows) == 0:
         return []
     scores = snap.vectors[rows] @ query_vector  # both sides are unit vectors => cosine
@@ -201,22 +220,22 @@ def revision() -> str | None:
 
 def known_article(slug: str) -> bool:
     """Whether the corpus holds an article by this name."""
-    return get() is not None and slug in _by_slug
+    index = _current()
+    return index is not None and slug in index.by_slug
 
 
 def article_branch(slug: str) -> str | None:
     """Which branch an article belongs to. Slugs are globally unique, so naming
     an article already picks its branch and `type` has nothing left to add."""
-    snap = get()
-    rows = article_rows(slug)
-    return None if snap is None or not rows else snap.source_types[rows[0]]
+    index = _current()
+    rows = None if index is None else index.by_slug.get(slug)
+    return index.snap.source_types[rows[0]] if rows else None
 
 
 def article_rows(slug: str) -> list[int]:
     """Every row of one article, in document order. Empty if unknown."""
-    if get() is None:
-        return []
-    return list(_by_slug.get(slug, ()))
+    index = _current()
+    return [] if index is None else list(index.by_slug.get(slug, ()))
 
 
 def article_chunks(slug: str, query_vector: np.ndarray | None = None,
@@ -231,10 +250,11 @@ def article_chunks(slug: str, query_vector: np.ndarray | None = None,
     With `query_vector` the chunks come back ranked; without one they come back
     in document order, which is the order the article reads.
     """
-    snap = get()
-    rows = article_rows(slug)
-    if snap is None or not rows:
+    index = _current()
+    rows = None if index is None else index.by_slug.get(slug)
+    if not rows:
         return [], 0
+    snap = index.snap
     out: list[dict] = []
     for ordinal, i in enumerate(rows):
         sid = snap.section_ids[i]
