@@ -280,6 +280,18 @@ def test_notice_has_every_article_read_whatever_the_task_the_kinds_first():
     assert "read every article of this message in full. Where" in g.guidance_notice(())
 
 
+def test_server_instructions_name_the_fallback_before_anything_fails():
+    # When the server stops answering it cannot tell the agent what to do, so
+    # the handshake says it in advance: retry once, then the site itself.
+    instr = g.SERVER_INSTRUCTIONS
+    assert "retry once" in instr
+    assert f"`{g.GUIDANCE_BASE_URL}<name>.md`" in instr
+    assert "`Brief.md`" in instr and "`Rules.md`" in instr
+    # an area's article is not at its short name: `properties.md` is a 404,
+    # and `Properties.md` is the reference article, not the area's rules
+    assert "`Rules_<area>.md`" in instr and "`Brief_<area>.md`" in instr
+
+
 def test_server_instructions_do_not_flatten_rule_strength():
     lowered = g.SERVER_INSTRUCTIONS.lower()
     assert "strictly follow" not in lowered

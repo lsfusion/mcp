@@ -9,6 +9,22 @@ OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 # mixing them does not fail loudly, it just returns nonsense.
 EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "text-embedding-3-large")
 EMBEDDING_DIMENSIONS = int(os.environ.get("EMBEDDING_DIMENSIONS", "3072"))
+# The query embedding request: how long each connect and each read may wait,
+# and how many times the OpenAI client retries it. The client's own
+# defaults are 600 s and 2 retries, which outlast every caller's patience — one
+# report waited ~300 s for a search and then got a bare transport error. For a
+# hung upstream that is two 8 s waits and about half a second of back-off,
+# inside TOOL_TIME_LIMIT. The timeout bounds each connect and each read, not
+# the request, and the client honours a Retry-After of up to 60 s, so a reply
+# that trickles in or a rate limit can take longer: TOOL_TIME_LIMIT is what
+# still answers the caller in time.
+EMBEDDING_TIMEOUT = float(os.environ.get("EMBEDDING_TIMEOUT", "8"))
+EMBEDDING_MAX_RETRIES = int(os.environ.get("EMBEDDING_MAX_RETRIES", "1"))
+# The longest `lsfusion_retrieve_docs` / `lsfusion_get_guidance` keep a caller
+# waiting. Past it the caller gets an error saying what timed out and what to do
+# instead (tools/time_limit.py). Below the proxies' 30 s read timeout, so they
+# relay that text rather than a timeout of their own.
+TOOL_TIME_LIMIT = float(os.environ.get("TOOL_TIME_LIMIT", "20"))
 
 # Attribute key under which sourceType is stored on each chunk (chunker writes
 # the bare category value "language" / "paradigm" / "how-to" / "brief" /

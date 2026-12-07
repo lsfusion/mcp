@@ -22,6 +22,8 @@ from settings import (
     RESULT_MAX_CHARS,
     SCORE_FLOOR_GAP,
     EMBEDDING_MODEL,
+    EMBEDDING_TIMEOUT,
+    EMBEDDING_MAX_RETRIES,
     ARTICLE_MAX_NAMES,
     SECTIONS_MAX_CHARS,
     BATCH_MAX_QUERIES,
@@ -60,7 +62,8 @@ class RetrieveDocsOutput(BaseModel):
 
 log = logging.getLogger("rag_retrieve")
 
-client = OpenAI(api_key=OPENAI_API_KEY)
+client = OpenAI(api_key=OPENAI_API_KEY, timeout=EMBEDDING_TIMEOUT,
+                max_retries=EMBEDDING_MAX_RETRIES)
 
 
 @dataclass

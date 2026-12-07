@@ -81,6 +81,8 @@ neighbour returns fewer.
 ## Environment variables
 - `OPENAI_API_KEY` — OpenAI API key (required: `lsfusion_retrieve_docs` embeds each query with it).
 - `EMBEDDING_MODEL` / `EMBEDDING_DIMENSIONS` — the model queries are embedded with and its vector size; both must match the snapshot, which is refused otherwise (default `text-embedding-3-large` / 3072).
+- `EMBEDDING_TIMEOUT` / `EMBEDDING_MAX_RETRIES` — how long each connect and each read of the query embedding request may wait, in seconds, and how many times the OpenAI client retries it (default 8 / 1; the client's own defaults, 600 s and 2 retries, outlast any caller). Not the whole request: what bounds the caller's wait is `TOOL_TIME_LIMIT`.
+- `TOOL_TIME_LIMIT` — the longest `lsfusion_retrieve_docs` / `lsfusion_get_guidance` keep a caller waiting, in seconds (default 20). Their work runs in a worker thread, so a slow upstream never holds the other clients; past the limit the caller gets a `TIMED OUT` error that names the upstream and the fallback (retry once, then the docs site), and the work ends in the background on its own timeouts.
 - `MCP_BUILD_SHA` — the build identifier stamped into every event log line and report as `server_version`: the git commit the image was built from (CI passes `github.sha` as the `GIT_SHA` build arg). A build without it says `unknown`.
 - `LOG_DIR` — directory for dated JSONL event files. Empty (default) ⇒ event logs go to **stderr only**. Set it to a writable (uid 10001) bind-mount to also append `<stream>-YYYYMMDD.jsonl` (`retrieval`, `reports`; Phase A2). It is also the default parent of `REPORTS_DIR`.
 - `REPORTS_DIR` — where `lsfusion_report_feedback` stores reports, one file each in `<REPORTS_DIR>/inbox/`. Default `<LOG_DIR>/reports`, so the `LOG_DIR` bind mount holds them; empty when neither is set, and then every report is refused.
@@ -95,6 +97,8 @@ neighbour returns fewer.
 
 ## Event logging (`retrieve_docs`)
 Every `lsfusion_retrieve_docs` call emits one structured JSON line (best-effort — a logging failure never breaks the tool). Envelope `{schema_version, event, ts (ISO-8601 UTC ms), server_version, ok}` plus `{query (capped), type, n_requested, n_results, top_score = max(results[].score), latency_ms, results:[{rank, source, score}]}` — no chunk text; `error_class`/`error_message` on failure. Written to **stderr** (keeps the STDIO transport's stdout protocol channel clean; Docker's `json-file` captures stderr anyway), and additionally to a dated file when `LOG_DIR` is set. See `MCP-FEEDBACK-PLAN.md`.
+
+A call cut off at `TOOL_TIME_LIMIT` also logs `tool_time_limit` (`ok: false`, `tool`, `limit_s`, caller fields) to the `retrieval` stream: that is what the caller got. The work's own `retrieve_docs` / `get_guidance` event follows when the work ends, and its `ok` and `latency_ms` describe the work, not the answer the caller received.
 
 ## Feedback reports
 Each report `lsfusion_report_feedback` records becomes one file, `<REPORTS_DIR>/inbox/<UTC YYYYMMDDTHHMMSS>-<report_id>.json` (e.g. `20261119T101500-rpt_3f9c2a71d04e8b65.json`), so the names sort by time. The file holds the redacted report plus `report_id`, `ts`, `schema_version`, `server_version`, `dedup_fingerprint`, and `client` / `client_version` from the MCP handshake when the client gave them; a report from the IntelliJ plugin also carries `ide_build`, the IDE build its User-Agent names (e.g. `IU-253.28294.334`). It is written as `.<name>.tmp` in the same folder and renamed into place, so a reader that takes `*.json` never sees half a report.
@@ -172,7 +176,7 @@ Prefer secret stores over committing `.env` files.
 - Run as non-root (done in Dockerfile).
 - Keep logs to stdout/stderr; in STDIO mode, avoid extra prints (MCP uses stdio).
 - Set request timeouts and retries in your MCP client / reverse proxy.
-- Add health endpoint (optional) and readiness checks on `/mcp` handshake.
+- `GET /health` answers `200 {"status": "ok", "server_version": ...}` without an MCP session. It is liveness only: it asks neither OpenAI nor the docs site. On ai.lsfusion.org Caddy forwards only `/mcp*`, so `/health` is reachable from outside only once Caddy routes it as well.
 
 
 ## HTTP transport configuration (FastMCP)

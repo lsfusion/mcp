@@ -36,9 +36,13 @@ READ_ONLY = ToolAnnotations(readOnlyHint=True)
 
 # Import tools; keep this file minimal so you can add more tools later
 from tools.rag_retrieve import retrieve_docs_tool, RetrieveDocsOutput
+from tools.time_limit import run_limited
 from settings import BATCH_MAX_QUERIES
+# Both docs tools are async and hand their blocking work to `run_limited`: a
+# slow upstream then holds only its own call, never the event loop that every
+# other client is served from, and the caller has an answer by TOOL_TIME_LIMIT.
 @mcp.tool(structured_output=True, annotations=READ_ONLY)
-def lsfusion_retrieve_docs(
+async def lsfusion_retrieve_docs(
     query: Annotated[
         # The list branch carries the cap in the schema itself (maxItems), from
         # the same constant the runtime enforces, so a client sees the limit
@@ -60,7 +64,8 @@ def lsfusion_retrieve_docs(
     ] = None,
 ) -> RetrieveDocsOutput:
     """Search official lsFusion documentation, or read articles of it by name. TWO SELECTORS, at least one required, and which you pass decides what you get: `query` alone searches all three branches by meaning and returns ranked chunks; `article` alone WALKS the named articles from the top in document order — omit `query` to traverse; both together search inside them. Keeping `query` while adding `article` gets you a ranked search, not a traversal. Returns `{docs:[{id,source,text,score,query}], status}`; `status` is one sentence saying whether this response is the whole answer and, when it is not, the exact call that continues it. `score` is cosine similarity and is NULL in a traversal, which has nothing to be similar to; when it is null the list is in document order. ROUTING: reach for `article` after a search, when a chunk is on the right subject but visibly partial — the constraint it depends on, the case it omits and the table it points at are elsewhere in the SAME article and invisible from inside the chunk. Its name is already in front of you: the part of the chunk `id` before `::`, or the basename of any `.md` link in the text. Searching again with different wording is the move this replaces. Omit `type` by default: each branch has its own share of the response, so setting `type` only removes the other two branches — it does not improve the branch it keeps — and naming an article picks its branch already. For capability maps and coding rules use `lsfusion_get_guidance`, which returns whole articles; reading the rules of an area you are about to work in is mandatory. The corpus is English-only (`docs/en/`) — cross-lingual embeddings make non-English queries work, but English wording gives the best recall."""
-    return retrieve_docs_tool(query, type, exclude_ids, article)
+    return await run_limited("lsfusion_retrieve_docs", "the embedding service",
+                             retrieve_docs_tool, query, type, exclude_ids, article)
 
 
 import time
@@ -73,7 +78,7 @@ from tools.guidance import stamped_guidance, read_article, _log_guidance
 # may prefer it and DISCARD the text blocks, re-serializing with JSON.stringify;
 # a Markdown article delivered that way reaches the model as one escaped line.
 @mcp.tool(structured_output=False, annotations=READ_ONLY)
-def lsfusion_get_guidance(
+async def lsfusion_get_guidance(
     rules: Annotated[
         str | None,
         Field(default=None, description="Name of the `rules` area whose article you need — the short name in the FIRST COLUMN of the map inside the top `rules` article, not a slug (`Rules_logic`) and not a title. The whole article comes back: no search, no ranking, no excerpt. An area's article carries the current constraints and prescribed practices of that area — the traps accepted without a diagnostic that still change behaviour, the performance and structural choices already made, and the procedures whose order matters — and it is the authoritative source for them, so it is read rather than reconstructed from general lsFusion knowledge. Reading it is BINDING wherever the map states a trigger for it — the map's one-line summary is an index entry, not the rule, and an area you did not fetch is not an area without rules. Its silence is not evidence either: that an article states no rule about a construct does not make the construct valid, supported or safe. Omit BOTH parameters to get the top article of each branch, which is the start-of-session call and the only way to obtain the maps."),
@@ -95,10 +100,12 @@ def lsfusion_get_guidance(
             "article. Call twice, or omit both for the top article of each branch."
         )
     if rules is not None:
-        return read_article("rules", rules)
-    if brief is not None:
-        return read_article("brief", brief)
-    return stamped_guidance()
+        work, args = read_article, ("rules", rules)
+    elif brief is not None:
+        work, args = read_article, ("brief", brief)
+    else:
+        work, args = stamped_guidance, ()
+    return await run_limited("lsfusion_get_guidance", "the documentation site", work, *args)
 
 
 from tools.feedback import report_feedback_tool, FeedbackReport, FeedbackOutput
@@ -129,6 +136,19 @@ REPORT_FEEDBACK_DESCRIPTION = (
 @mcp.tool(structured_output=True, description=REPORT_FEEDBACK_DESCRIPTION)
 def lsfusion_report_feedback(report: FeedbackReport) -> FeedbackOutput:
     return report_feedback_tool(report)
+
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from settings import SERVER_VERSION
+
+
+# For a monitor: answers without an MCP session and asks no upstream, so it says
+# that the process is up and serving HTTP, and which build it runs — not that
+# OpenAI or the docs site are reachable.
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request) -> JSONResponse:
+    return JSONResponse({"status": "ok", "server_version": SERVER_VERSION})
 
 
 # Template for future tools:

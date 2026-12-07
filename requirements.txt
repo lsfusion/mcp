@@ -1,4 +1,7 @@
-mcp[cli]>=1.6.0,<2.0.0
+# The floor is the version CI, the image and production run; pip picks the
+# newest 1.x anyway. Older ones do not run this server: `structured_output`
+# needs 1.10, and 1.10 itself no longer imports with a current pydantic.
+mcp[cli]>=1.30.0,<2.0.0
 fastmcp>=2.0.0,<3.0.0
 openai>=1.50.0  # embeddings (query in rag_retrieve, chunks in rag_build_snapshot)
 

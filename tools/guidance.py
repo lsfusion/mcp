@@ -93,7 +93,13 @@ SERVER_INSTRUCTIONS = (
     "Other tools: `lsfusion_retrieve_docs` searches the reference "
     "documentation (`language`, `paradigm`, `how-to`); "
     "`lsfusion_report_feedback` submits a consented, depersonalized quality "
-    "signal (the guidance says when)."
+    "signal (the guidance says when).\n\n"
+    # Said up front because a server that does not answer cannot say it then.
+    "If `lsfusion_get_guidance` or `lsfusion_retrieve_docs` fails with a "
+    "timeout or a connection error, retry once after a few seconds; if it fails "
+    "again, read the articles straight from the documentation site as "
+    f"`{GUIDANCE_BASE_URL}<name>.md` (the tops are `Brief.md` and `Rules.md`, "
+    "an area's are `Rules_<area>.md` and `Brief_<area>.md`) and carry on."
 )
 
 # First lines of every `lsfusion_get_guidance` result. A client that persists an
